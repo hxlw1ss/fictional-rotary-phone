@@ -8,11 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.InputType
 import android.view.Gravity
 import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.EditText
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -22,21 +21,22 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 
 class MainActivity : Activity() {
-    private val langs = listOf("Русский", "Испанский", "Английский", "Немецкий", "Французский",
-        "Итальянский", "Португальский", "Турецкий", "Китайский", "Японский", "Арабский",
-        "Украинский", "Польский")
-    private val voices = listOf("marin", "cedar", "alloy", "ash", "ballad", "coral",
-        "echo", "sage", "shimmer", "verse")
-
-    private lateinit var keyInput: EditText
+    private val langs = linkedMapOf(
+        "Русский" to "ru", "Испанский" to "es", "Английский" to "en", "Немецкий" to "de",
+        "Французский" to "fr", "Итальянский" to "it", "Португальский" to "pt",
+        "Турецкий" to "tr", "Китайский" to "zh", "Польский" to "pl", "Украинский" to "uk",
+    )
     private lateinit var myLang: Spinner
     private lateinit var theirLang: Spinner
-    private lateinit var voiceSpin: Spinner
     private lateinit var duckBar: SeekBar
     private lateinit var duckLabel: TextView
+    private lateinit var femaleBox: CheckBox
+    private lateinit var status: TextView
+    private var busy = false
 
-    private fun spinner(items: List<String>, selected: String): Spinner {
+    private fun spinner(selected: String): Spinner {
         val s = Spinner(this)
+        val items = langs.keys.toList()
         s.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
         s.setSelection(items.indexOf(selected).coerceAtLeast(0))
         return s
@@ -58,36 +58,32 @@ class MainActivity : Activity() {
         root.setPadding(pad, pad * 2, pad, pad)
 
         val title = TextView(this)
-        title.text = "VoiceBridge\nЖивой голосовой переводчик"
+        title.text = "VoiceBridge (бесплатно)\nПеревод прямо на телефоне"
         title.textSize = 22f
         title.gravity = Gravity.CENTER
         root.addView(title)
 
-        keyInput = EditText(this)
-        keyInput.hint = "OpenAI API key (sk-...)"
-        keyInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        keyInput.setText(prefs.getString("key", ""))
-        root.addView(label("API ключ"))
-        root.addView(keyInput)
-
-        myLang = spinner(langs, prefs.getString("my", "Русский")!!)
-        theirLang = spinner(langs, prefs.getString("their", "Испанский")!!)
-        voiceSpin = spinner(voices, prefs.getString("voice", "marin")!!)
+        myLang = spinner(prefs.getString("my", "Русский")!!)
+        theirLang = spinner(prefs.getString("their", "Испанский")!!)
         root.addView(label("Мой язык"))
         root.addView(myLang)
         root.addView(label("Язык собеседника"))
         root.addView(theirLang)
-        root.addView(label("Голос переводчика"))
-        root.addView(voiceSpin)
+
+        femaleBox = CheckBox(this)
+        femaleBox.text = "Базовый голос озвучки на моём телефоне женский"
+        femaleBox.isChecked = prefs.getBoolean("female", true)
+        root.addView(label(""))
+        root.addView(femaleBox)
 
         duckLabel = TextView(this)
         duckBar = SeekBar(this)
         duckBar.max = 100
         duckBar.progress = prefs.getInt("duck", 25)
-        duckLabel.text = "Громкость звонка, пока говорит ИИ: ${duckBar.progress}%"
+        duckLabel.text = "Громкость звонка, пока говорит переводчик: ${duckBar.progress}%"
         duckBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                duckLabel.text = "Громкость звонка, пока говорит ИИ: $p%"
+                duckLabel.text = "Громкость звонка, пока говорит переводчик: $p%"
             }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
@@ -95,6 +91,9 @@ class MainActivity : Activity() {
         root.addView(label(""))
         root.addView(duckLabel)
         root.addView(duckBar)
+
+        status = TextView(this)
+        status.setPadding(0, 24, 0, 0)
 
         val startBtn = Button(this)
         startBtn.text = "▶ Запустить переводчик"
@@ -105,15 +104,18 @@ class MainActivity : Activity() {
         stopBtn.text = "■ Остановить"
         stopBtn.setOnClickListener {
             stopService(Intent(this, TranslatorService::class.java))
+            status.text = "Остановлено"
         }
         root.addView(stopBtn)
+        root.addView(status)
 
         val help = TextView(this)
         help.text = "\nКак пользоваться:\n" +
-            "1. Нажми «Запустить», затем открой Telegram/WhatsApp и начни звонок.\n" +
-            "2. Включи громкую связь.\n" +
+            "1. Первый запуск скачивает языковые модели (около 50 МБ на язык). Нужен интернет.\n" +
+            "2. Открой звонок в Telegram/WhatsApp и включи громкую связь.\n" +
             "3. Кнопка 🌐 поверх экрана: нажатие = пауза, долгое нажатие = выключить.\n" +
-            "4. Выключить можно и из шторки уведомлений."
+            "4. Если мужской голос звучит женским (или наоборот), смени галочку выше.\n" +
+            "5. Выключить можно и из шторки уведомлений."
         root.addView(help)
 
         val scroll = ScrollView(this)
@@ -122,13 +124,14 @@ class MainActivity : Activity() {
     }
 
     private fun start() {
-        val key = keyInput.text.toString().trim()
-        if (key.isEmpty()) { toast("Введи API key"); return }
+        if (busy) return
+        val my = langs[myLang.selectedItem.toString()]!!
+        val their = langs[theirLang.selectedItem.toString()]!!
+        if (my == their) { toast("Выбери разные языки"); return }
         getSharedPreferences("vb", MODE_PRIVATE).edit()
-            .putString("key", key)
             .putString("my", myLang.selectedItem.toString())
             .putString("their", theirLang.selectedItem.toString())
-            .putString("voice", voiceSpin.selectedItem.toString())
+            .putBoolean("female", femaleBox.isChecked)
             .putInt("duck", duckBar.progress)
             .apply()
 
@@ -143,14 +146,35 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        val i = Intent(this, TranslatorService::class.java)
-            .putExtra("key", key)
-            .putExtra("my", myLang.selectedItem.toString())
-            .putExtra("their", theirLang.selectedItem.toString())
-            .putExtra("voice", voiceSpin.selectedItem.toString())
-            .putExtra("duck", duckBar.progress)
-        ContextCompat.startForegroundService(this, i)
-        toast("Переводчик запущен. Открывай звонок!")
+
+        busy = true
+        val duck = duckBar.progress
+        val female = femaleBox.isChecked
+        Thread {
+            try {
+                for (code in listOf(my, their)) {
+                    runOnUiThread { status.text = "Проверяю модель: $code" }
+                    ModelManager.download(this, code) { p ->
+                        runOnUiThread { status.text = "Скачиваю модель ($code): $p%" }
+                    }
+                }
+                runOnUiThread {
+                    val i = Intent(this, TranslatorService::class.java)
+                        .putExtra("my", my)
+                        .putExtra("their", their)
+                        .putExtra("female", female)
+                        .putExtra("duck", duck)
+                    ContextCompat.startForegroundService(this, i)
+                    status.text = "Запущено. Открывай звонок!"
+                    busy = false
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Ошибка скачивания: ${e.message}"
+                    busy = false
+                }
+            }
+        }.start()
     }
 
     override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
